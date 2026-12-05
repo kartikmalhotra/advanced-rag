@@ -1,0 +1,60 @@
+services:
+  ollama:
+    image: ollama/ollama:0.40.21
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+  rag:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    environment:
+      RAG_ENV: ${RAG_ENV:-development}
+      RAG_BASE_URL: http://ollama:11434/v1
+      RAG_API_KEY: ollama
+      RAG_AUTH_USER: ${RAG_AUTH_USER:-}
+      RAG_AUTH_PASSWORD: ${RAG_AUTH_PASSWORD:-}
+      RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-qwen2.5:7b}
+      RAG_FAST_CHAT_MODEL: ${RAG_FAST_CHAT_MODEL:-}
+      RAG_EMBED_MODEL: ${RAG_EMBED_MODEL:-nomic-embed-text}
+      RAG_MAX_FILE_MB: ${RAG_MAX_FILE_MB:-30}
+      RAG_MAX_UPLOAD_FILES: ${RAG_MAX_UPLOAD_FILES:-10}
+      RAG_MAX_CONCURRENT_MODEL_JOBS: ${RAG_MAX_CONCURRENT_MODEL_JOBS:-1}
+      RAG_MODEL_QUEUE_TIMEOUT_SECONDS: ${RAG_MODEL_QUEUE_TIMEOUT_SECONDS:-30}
+      RAG_DATABASE: data/rag.sqlite3
+      RAG_UPLOAD_DIR: data/uploads
+    volumes:
+      - rag-data:/app/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  caddy:
+    image: caddy:2.11.9-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      rag:
+        condition: service_healthy
+    environment:
+      RAG_DOMAIN: ${RAG_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  ollama:
+  rag-data:
+  caddy-data:
+  caddy-config:
