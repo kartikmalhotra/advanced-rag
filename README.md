@@ -7,7 +7,7 @@ A local-first, end-to-end retrieval augmented generation app. Add documents, ask
 - **Ingestion:** PDF, DOCX, TXT, Markdown, HTML, CSV, and JSON parsing; SHA-256 duplicate detection; size limits; paragraph-aware overlapping chunks; page/heading metadata.
 - **Indexing:** configurable embedding model; SQLite persistence; FTS5 full-text index alongside stored dense vectors.
 - **Retrieval:** semantic cosine search + keyword search combined with reciprocal-rank fusion; configurable candidate pool and result count; optional LLM reranking.
-- **Answering:** chat-context query rewriting, source-only answer instructions, source labels and passage display, abstention guidance, saved chat history.
+- **Answering:** chat-context query rewriting, source-only answer instructions, token-streamed responses, clickable source citations, abstention guidance, saved chat history.
 - **Operations:** REST API, health and index stats, document/chat deletion, feedback capture, retrieval debug endpoint, retrieval evaluation runner, Docker Compose.
 
 ## Run locally with Ollama
@@ -32,6 +32,8 @@ uvicorn rag.main:app --reload
 ```
 
 Open <http://127.0.0.1:8000>. The `.env.example` values target Ollama. To use a hosted OpenAI-compatible provider, set `RAG_BASE_URL`, `RAG_API_KEY`, `RAG_CHAT_MODEL`, and `RAG_EMBED_MODEL` in `.env` before starting the app. Optionally set `RAG_FAST_CHAT_MODEL` to route query rewriting and reranking to a smaller, faster chat model; answers continue to use `RAG_CHAT_MODEL`. If the utility model call fails, the app retries it with the answer model. Keep your API key out of source control.
+
+For a guided interview walkthrough with fictional sample policies and ready-made questions, see [`demo/README.md`](demo/README.md).
 
 ## Docker Compose
 
@@ -72,6 +74,8 @@ This is not a multi-user service: all users share one login and one knowledge ba
 
 The app uses a task-based router. `RAG_CHAT_MODEL` handles final answers. `RAG_FAST_CHAT_MODEL` can point to a smaller chat model for follow-up question rewriting and passage reranking. Leave it empty to use the answer model for every task. If the fast model fails, the app retries that task with the answer model. The embedding model remains separate as `RAG_EMBED_MODEL`.
 
+The chat UI streams final answer tokens from providers that support OpenAI-compatible streaming. Query rewriting and reranking finish before answer tokens begin.
+
 For Ollama, pull the model you choose and use its exact name in `.env`. The router chooses by task; it does not guess question complexity. If you later add LiteLLM or another OpenAI-compatible gateway, set `RAG_BASE_URL` to the gateway and configure these model names as its aliases.
 
 ## API map
@@ -82,6 +86,7 @@ For Ollama, pull the model you choose and use its exact name in `.env`. The rout
 | `GET /api/documents` / `POST /api/documents` | List and ingest files |
 | `DELETE /api/documents/{id}` | Remove a document and its search index entries |
 | `POST /api/ask` | Grounded answer; accepts `question`, optional `conversation_id`, `top_k`, `rerank` |
+| `POST /api/ask/stream` | Same grounded answer flow, streamed as server-sent events |
 | `POST /api/retrieve` | Inspect ranked retrieval candidates without generation |
 | `GET /api/conversations` and `/api/conversations/{id}` | List and inspect saved chats |
 | `DELETE /api/conversations/{id}` | Remove a chat |
@@ -104,6 +109,23 @@ python evals/run_eval.py evals/sample.jsonl --k 5
 ```
 
 The runner reports hit rate@k and MRR@k and prints retrieved filenames per case. A hit means any `relevant_terms` string matched a retrieved filename or passage. The sample cases are templates and score meaningfully only after you add matching documents and replace the example labels with relevance labels reviewed against your own knowledge base. Track scores across changes; the template is not a quality guarantee.
+
+## Answer and citation evaluation
+
+Create a JSONL dataset with questions and phrases you expect in the answer and/or relevant evidence. For example:
+
+```json
+{"question":"What is the refund period?","expected_terms":["30 days"],"relevant_terms":["refund policy","30 days"]}
+```
+
+Run it against a development or staging app with the same knowledge base:
+
+```sh
+source .venv/bin/activate
+python evals/answer_eval.py my-answer-cases.jsonl --url http://127.0.0.1:8000 --top-k 8
+```
+
+The report includes expected phrase coverage, whether a relevant passage was returned and cited, and whether each citation label points to a returned source. Phrase matching is case-insensitive but literal, so these are regression signals rather than semantic quality scores. Review answers and passages yourself. The script calls the answer API, uses the configured model, and deletes the temporary conversations it creates; use a development or staging database rather than a shared production workspace.
 
 To measure retrieval API latency under concurrent requests against a running app:
 

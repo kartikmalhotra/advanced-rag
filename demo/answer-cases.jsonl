@@ -1,0 +1,4 @@
+{"question":"How many days can I work remotely, and do I need approval?","expected_terms":["two days per week","manager approval"],"relevant_terms":["remote work","two days per week"]}
+{"question":"When do I need approval for an expense, and when is the receipt due?","expected_terms":["$100","10 business days"],"relevant_terms":["expenses of $100","10 business days"]}
+{"question":"What should I do with a suspicious email?","expected_terms":["Report Phishing","IT Help Desk"],"relevant_terms":["Report Phishing","suspicious"]}
+{"question":"What should I do if I already opened a suspicious attachment?","expected_terms":["IT Help Desk immediately"],"relevant_terms":["already clicked","immediately"]}

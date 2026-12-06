@@ -10,14 +10,14 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal, Optional
 
 from .config import settings
 from .db import connect, init_db
-from .engine import answer
+from .engine import answer, prepare_answer, save_answer
 from .ingest import ingest, SUPPORTED
 from .providers import OpenAICompatible, ModelError
 from .retrieval import retrieve
@@ -197,6 +197,48 @@ async def ask(body: AskBody, request: Request):
             raise HTTPException(404, str(exc)) from exc
         except ModelError as exc:
             raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/ask/stream")
+async def ask_stream(body: AskBody, request: Request):
+    semaphore = request.app.state.model_capacity
+    try:
+        await asyncio.wait_for(semaphore.acquire(), timeout=settings.model_queue_timeout_seconds)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(429, "The model is busy; try again shortly", headers={"Retry-After": "5"}) from exc
+    try:
+        prepared = await prepare_answer(body.question, body.conversation_id, models(request), body.top_k, body.rerank)
+    except ValueError as exc:
+        semaphore.release()
+        raise HTTPException(404, str(exc)) from exc
+    except ModelError as exc:
+        semaphore.release()
+        raise HTTPException(502, str(exc)) from exc
+    except BaseException:
+        semaphore.release()
+        raise
+
+    async def events():
+        pieces = []
+        try:
+            async for piece in models(request).chat_stream(prepared["messages"]):
+                pieces.append(piece)
+                yield f"data: {json.dumps({'type': 'token', 'text': piece}, ensure_ascii=False)}\n\n"
+            text = "".join(pieces)
+            save_answer(prepared, text)
+            done = {"type": "done", "answer": text, "conversation_id": prepared["conversation_id"],
+                    "sources": prepared["sources"]}
+            yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+        except ModelError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+        except Exception:
+            logging.getLogger("rag.models").exception("streaming answer failed")
+            yield f"data: {json.dumps({'type': 'error', 'message': 'Answer generation failed'})}\n\n"
+        finally:
+            semaphore.release()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/retrieve")

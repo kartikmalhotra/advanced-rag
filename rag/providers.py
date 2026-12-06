@@ -1,3 +1,4 @@
+import json
 import logging
 import httpx
 
@@ -66,6 +67,37 @@ class OpenAICompatible:
             return response.json()["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ModelError("Chat service returned an invalid response") from exc
+
+    async def chat_stream(self, messages: list[dict], temperature=0.1, max_tokens=1200):
+        """Yield text deltas from an OpenAI-compatible streaming chat response."""
+        try:
+            async with self.client.stream("POST", f"{settings.base_url}/chat/completions",
+                    headers=self.headers,
+                    json={"model": settings.chat_model, "messages": messages,
+                          "temperature": temperature, "max_tokens": max_tokens, "stream": True}) as response:
+                if response.is_error:
+                    await response.aread()
+                    raise ModelError(f"Chat request failed ({response.status_code})")
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                        choices = chunk.get("choices", [])
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta", {}).get("content")
+                    except (ValueError, AttributeError, KeyError, IndexError, TypeError) as exc:
+                        raise ModelError("Chat service returned an invalid streaming response") from exc
+                    if isinstance(delta, str) and delta:
+                        yield delta
+        except ModelError:
+            raise
+        except httpx.HTTPError as exc:
+            raise ModelError(f"Chat service is unavailable ({type(exc).__name__})") from exc
 
     async def close(self):
         await self.client.aclose()
